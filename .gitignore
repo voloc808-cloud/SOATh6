@@ -1,0 +1,13 @@
+/vendor/
+/.env
+/lumen-reporting/vendor/
+/lumen-reporting/.env
+/lumen-reporting/database/*.sqlite*
+/storage/*.key
+/bootstrap/cache/*
+/storage/framework/cache/*
+/storage/framework/sessions/*
+/storage/framework/views/*
+/storage/logs/*.log
+/node_modules/
+/data/
