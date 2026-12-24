@@ -1,53 +1,67 @@
-# Reporting Dashboard - Laravel + Lumen
+# Th6SOA — Reporting và quy trình bán hàng
 
-Workspace gồm Laravel ở thư mục gốc làm giao diện dashboard tiếng Việt, và Lumen trong lumen-reporting làm REST API trên cổng 8001. Lumen lưu dữ liệu bằng SQLite riêng tại lumen-reporting/database/reporting.sqlite.
+## Kiến trúc
 
-## Cài đặt và chạy
+- Laravel frontend chạy cổng 8000: dashboard thống kê và trang đặt hàng tại /purchase.
+- Lumen Reporting API chạy cổng 8001: REST API báo cáo, SQLite riêng tại lumen-reporting/database/reporting.sqlite.
+- Product service mặc định cổng 3001; Order service mặc định cổng 3002. URL có thể đổi trong file .env của Laravel.
+- API quản lý sản phẩm và đơn hàng không nằm trong workspace này; hãy khởi động các service từ bài trước.
 
-Yêu cầu PHP 8.2+, Composer và PHP extensions pdo_sqlite, sqlite3, curl, mbstring, openssl, fileinfo, tokenizer, xml. Frontend dùng Laravel 11, reporting API dùng Lumen 10.
+## Cần bật SQLite cho PHP
+
+Máy hiện dùng PHP tại C:\php\php.ini. Bật hai extension sau bằng cách bỏ dấu chấm phẩy ở đầu dòng:
+
+    extension=pdo_sqlite
+    extension=sqlite3
+
+Hai DLL đã có trong C:\php\ext. Lưu php.ini rồi mở terminal mới. Kiểm tra bằng php -m và xác nhận thấy pdo_sqlite cùng sqlite3.
+
+## Cài và chạy
+
+Terminal Laravel, tại thư mục gốc:
 
     composer install
-    Copy-Item .env.example .env
+    if (!(Test-Path .env)) { Copy-Item .env.example .env }
     php artisan key:generate
     php artisan serve --host=127.0.0.1 --port=8000
 
-Mở http://127.0.0.1:8000 và nhập Bearer token từ service xác thực bài 2 ở đầu trang. Mở terminal thứ hai:
+Terminal Lumen:
 
-    Set-Location lumen-reporting
+    cd lumen-reporting
     composer install
-    Copy-Item .env.example .env
-    php -S 127.0.0.1:8001 -t public public/router.php
+    if (!(Test-Path .env)) { Copy-Item .env.example .env }
+    php -d extension=pdo_sqlite -d extension=sqlite3 -S 127.0.0.1:8001 -t .\public .\public\router.php
 
-Lumen tự tạo SQLite database và hai bảng khi gọi API lần đầu. Trong lumen-reporting/.env, cấu hình AUTH_SERVICE_URL và AUTH_VERIFY_PATH để gọi endpoint xác thực bài 2; hoặc dùng AUTH_JWT_SECRET trùng secret ký JWT. Thay secret mẫu trước khi chạy.
+Mở http://127.0.0.1:8000. Dán Bearer token do service xác thực bài 2 cấp vào ô token trên dashboard. Nếu bài 2 có endpoint xác thực, cấu hình AUTH_SERVICE_URL và AUTH_VERIFY_PATH trong lumen-reporting/.env. Nếu dùng JWT HS256, đặt AUTH_JWT_SECRET trùng secret bài 2.
 
-Laravel gọi Lumen theo REPORTING_API_URL trong .env. GET /health không yêu cầu token; các endpoint /reports/* yêu cầu Bearer token hợp lệ.
+Cấu hình PRODUCTS_API_URL và ORDERS_API_URL trong .env Laravel theo địa chỉ service bài trước. Ví dụ mặc định là http://127.0.0.1:3001 và http://127.0.0.1:3002. Các API nghiệp vụ phải nhận Bearer token từ service bài 2.
 
-## API
+## Luồng bài thực hành 6
+
+1. Mở trang /purchase. Laravel gọi GET /products và hiển thị giá, giá nhập, tồn kho.
+2. Khách nhập tên, email, chọn sản phẩm và số lượng. Server tải lại catalog và kiểm tra tồn kho.
+3. Laravel gọi POST /orders với customer_name/customer_email.
+4. Laravel gọi POST /order_items cho từng sản phẩm với order_id/product_id/quantity/unit_price.
+5. Laravel gọi PUT /products/{id}, giảm trường tồn kho hiện có (stock, quantity_in_stock, stock_quantity, quantity hoặc inventory).
+6. Giả lập thanh toán và vận chuyển hoàn tất bằng PUT /orders/{id} với status=completed.
+7. Laravel gửi snapshot sang POST /reports/orders và POST /reports/products. Lumen tính doanh thu, chi phí, lợi nhuận và tồn kho. POST products cập nhật dòng đã có theo order/product để lần gọi thứ hai không nhân đôi báo cáo.
+8. Mở trang gốc / để xem báo cáo tổng hợp.
+
+Nếu catalog API dùng tên trường khác, chỉnh mapping trong PurchaseController. Catalog cần trả id/product_id, name/product_name, price/selling_price, cost/import_price và một trường tồn kho được liệt kê ở trên. Order service cần trả id/order_id sau POST /orders.
+
+Các service là những tiến trình riêng nên không có transaction phân tán. Nếu API upstream lỗi sau khi đã tạo đơn, giao diện báo bước bị dừng và mã đơn đã tạo để bạn kiểm tra trước khi gửi lại.
+
+## API báo cáo
 
 | Method | Endpoint | Mô tả |
 |---|---|---|
-| GET | /reports/products | Tổng hợp lượng bán, doanh thu, chi phí, lợi nhuận, tồn kho theo sản phẩm |
-| GET | /reports/products/:id | Chi tiết tổng hợp theo product_id |
-| POST | /reports/products | Tạo báo cáo đơn và các dòng sản phẩm |
-| DELETE | /reports/products/:id | Xóa các dòng báo cáo của sản phẩm |
 | GET | /reports/orders | Danh sách báo cáo đơn hàng |
-| GET | /reports/orders/:id | Chi tiết theo orders_reports.id, kèm sản phẩm |
-| POST | /reports/orders | Tạo báo cáo đơn và các dòng sản phẩm |
-| DELETE | /reports/orders/:id | Xóa báo cáo đơn hàng cùng các dòng sản phẩm liên quan |
+| GET | /reports/orders/{id} | Chi tiết báo cáo đơn hàng và sản phẩm |
+| POST | /reports/orders | Tạo snapshot báo cáo đơn |
+| DELETE | /reports/orders/{id} | Xóa báo cáo đơn và chi tiết |
+| GET | /reports/products | Tổng hợp lượng bán, tồn kho, doanh thu, chi phí, lợi nhuận |
+| GET | /reports/products/{id} | Tổng hợp của một sản phẩm |
+| POST | /reports/products | Tạo hoặc cập nhật chi tiết sản phẩm theo đơn |
+| DELETE | /reports/products/{id} | Xóa các dòng báo cáo của sản phẩm |
 
-POST nhận snapshot từ dịch vụ quản lý đơn hàng/sản phẩm:
-
-POST cũng nhận riêng orderId để Lumen tự gọi GET /orders/{id} và GET /products/{id} cho từng dòng hàng. Cấu hình ORDER_SERVICE_URL và PRODUCTS_SERVICE_URL trong lumen-reporting/.env; Lumen chuyển tiếp Bearer token đến các service quản lý. Service đơn hàng cần trả về items/order_items/products, service sản phẩm cần trả về giá bán, giá nhập và tồn kho.
-
-    {
-      "orderId": 12,
-      "items": [
-        { "productId": 7, "quantity": 2, "unitPrice": 150000, "unitCost": 90000, "stock": 18 }
-      ]
-    }
-
-Doanh thu = quantity × unitPrice; chi phí = quantity × unitCost; lợi nhuận = doanh thu − chi phí. stock lưu tồn kho tại thời điểm lập báo cáo. Mỗi orderId chỉ có một báo cáo, gửi trùng trả HTTP 409. Giao dịch tạo báo cáo đơn và dòng chi tiết là atomic; xóa báo cáo đơn sẽ xóa chi tiết liên quan.
-
-## Dữ liệu
-
-Giao diện lưu token trong session Laravel, không ghi vào mã nguồn. Lumen kiểm token qua service bài 2 nếu AUTH_SERVICE_URL được cấu hình, hoặc xác thực JWT HS256 bằng shared secret. Dữ liệu báo cáo lưu snapshot riêng và không cần gọi lại các service nghiệp vụ khi truy vấn.
+Các endpoint /reports yêu cầu Bearer token. GET /health không yêu cầu token.

@@ -9,11 +9,17 @@ class ReportController
 {
     private function tables()
     {
-        $path = env('DB_DATABASE', database_path('reporting.sqlite'));
-        if ($path !== ':memory:' && !str_starts_with($path, '/')) $path = base_path($path);
+        $path = env('DB_DATABASE', './database/reporting.sqlite');
         if ($path !== ':memory:') {
+            $absolute = str_starts_with($path, '/') || preg_match('/^[A-Za-z]:/', $path) === 1;
+            if (!$absolute) $path = base_path($path);
             $dir = dirname($path);
-            if (!is_dir($dir)) mkdir($dir, 0775, true);
+            if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+                throw new \RuntimeException('Cannot create SQLite directory: '.$dir);
+            }
+            $resolvedDir = realpath($dir);
+            if ($resolvedDir !== false) $path = $resolvedDir.DIRECTORY_SEPARATOR.basename($path);
+            if (!file_exists($path) && !touch($path)) throw new \RuntimeException('Cannot create SQLite database file: '.$path);
             config(['database.connections.sqlite.database' => $path]);
             DB::purge('sqlite');
         }
@@ -161,6 +167,63 @@ class ReportController
             return $order;
         });
         return response()->json($result, 201);
+    }
+
+    public function createProducts()
+    {
+        $this->tables();
+        $body = $this->loadOrderSnapshot(request()->json()->all());
+        $orderId = $this->positive($body['orderId'] ?? $body['order_id'] ?? null, 'orderId');
+        if (empty($body['items']) || !is_array($body['items'])) abort(422, 'items must be a non-empty array');
+        $orderReport = DB::table('orders_reports')->where('order_id', $orderId)->first();
+        if (!$orderReport) return $this->create();
+
+        $result = DB::transaction(function () use ($body, $orderId, $orderReport) {
+            foreach ($body['items'] as $item) {
+                $productId = $this->positive($item['productId'] ?? $item['product_id'] ?? null, 'productId');
+                $quantity = $this->positive($item['quantity'] ?? $item['total_sold'] ?? null, 'quantity');
+                if (isset($item['revenue'])) {
+                    $revenue = $this->amount($item['revenue'], 'revenue');
+                } else {
+                    $price = $this->amount($item['unitPrice'] ?? $item['unit_price'] ?? $item['price'] ?? null, 'unitPrice');
+                    $revenue = round($price * $quantity, 2);
+                }
+                if (isset($item['cost'])) {
+                    $cost = $this->amount($item['cost'], 'cost');
+                } else {
+                    $unitCost = $this->amount($item['unitCost'] ?? $item['unit_cost'] ?? null, 'unitCost');
+                    $cost = round($unitCost * $quantity, 2);
+                }
+                $stock = $item['stock'] ?? $item['inventory_stock'] ?? null;
+                if ($stock !== null && (filter_var($stock, FILTER_VALIDATE_INT) === false || (int)$stock < 0)) abort(422, 'stock must be a non-negative integer');
+                $values = [
+                    'total_sold' => $quantity, 'revenue' => $revenue, 'cost' => $cost,
+                    'profit' => round($revenue - $cost, 2),
+                    'inventory_stock' => $stock === null ? null : (int)$stock,
+                    'updated_at' => now(),
+                ];
+                $existing = DB::table('product_reports')->where('order_report_id', $orderReport->id)->where('product_id', $productId)->first();
+                if ($existing) {
+                    DB::table('product_reports')->where('id', $existing->id)->update($values);
+                } else {
+                    DB::table('product_reports')->insert($values + [
+                        'order_report_id' => $orderReport->id, 'product_id' => $productId, 'created_at' => now(),
+                    ]);
+                }
+            }
+            $totals = DB::table('product_reports')->where('order_report_id', $orderReport->id)
+                ->selectRaw('COALESCE(SUM(revenue),0) AS revenue, COALESCE(SUM(cost),0) AS cost')->first();
+            DB::table('orders_reports')->where('id', $orderReport->id)->update([
+                'total_revenue' => round((float)$totals->revenue, 2),
+                'total_cost' => round((float)$totals->cost, 2),
+                'total_profit' => round((float)$totals->revenue - (float)$totals->cost, 2),
+                'updated_at' => now(),
+            ]);
+            $order = DB::table('orders_reports')->where('id', $orderReport->id)->first();
+            $order->products = DB::table('product_reports')->where('order_report_id', $orderReport->id)->get();
+            return $order;
+        });
+        return response()->json($result, 200);
     }
 
     public function deleteOrder($id)

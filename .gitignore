@@ -2,6 +2,7 @@
 /.env
 /lumen-reporting/vendor/
 /lumen-reporting/.env
+/lumen-reporting/storage/logs/*.log
 /lumen-reporting/database/*.sqlite*
 /storage/*.key
 /bootstrap/cache/*
